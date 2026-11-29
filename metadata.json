@@ -1,0 +1,6 @@
+{
+  "name": "RupeeLedger — Personal Expense Tracker",
+  "description": "Mobile-first personal expense tracker in Indian Rupees with cloud sync, bank accounts, friend ledgers, budgets, recurring expenses, and CSV/PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
