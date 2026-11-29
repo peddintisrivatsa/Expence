@@ -206,6 +206,9 @@ async function syncRecurringSupabase(
   return generatedCount;
 }
 
+const MISSING_VERCEL_CONFIG_MSG =
+  'Authentication backend is not configured on this static deployment. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel → Project Settings → Environment Variables, then Redeploy.';
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -223,11 +226,26 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     credentials: 'include',
   });
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson ? await res.json().catch(() => null) : null;
+
+  if (!isJson) {
+    throw new Error(MISSING_VERCEL_CONFIG_MSG);
   }
-  return data as T;
+
+  if (!res.ok) {
+    if (res.status === 404 && path.startsWith('/api/')) {
+      throw new Error(MISSING_VERCEL_CONFIG_MSG);
+    }
+    const errMsg =
+      data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Request failed (${res.status})`;
+    throw new Error(errMsg);
+  }
+
+  return (data ?? {}) as T;
 }
 
 export interface AuthResult {
@@ -239,18 +257,47 @@ export interface AuthResult {
 export const api = {
   isSupabaseMode: isSupabaseConfigured,
 
+  async checkAuthBackend(): Promise<{ ok: boolean; reason?: string }> {
+    if (supabase) {
+      return { ok: true };
+    }
+    try {
+      const res = await fetch('/api/auth/me', {
+        headers: { 'X-Requested-With': 'RupeeLedger' },
+        credentials: 'include',
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return { ok: false, reason: MISSING_VERCEL_CONFIG_MSG };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: MISSING_VERCEL_CONFIG_MSG };
+    }
+  },
+
   // Auth
   async register(email: string, password: string, name: string): Promise<AuthResult> {
     if (supabase) {
       const displayName = name || email.split('@')[0] || 'User';
+      const emailRedirectTo =
+        typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+          ? window.location.origin
+          : undefined;
+
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
           data: { name: displayName },
+          ...(emailRedirectTo ? { emailRedirectTo } : {}),
         },
       });
       if (error) throw new Error(error.message);
+
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        throw new Error('An account with this email already exists. Please switch to Sign In.');
+      }
 
       if (!data.session) {
         return {
@@ -261,20 +308,27 @@ export const api = {
         };
       }
 
+      if (!data.user) {
+        throw new Error('Account creation did not return a user session. Please try signing in.');
+      }
+
       return {
         user: {
-          id: data.user!.id,
-          email: data.user!.email || email,
+          id: data.user.id,
+          email: data.user.email || email,
           name: displayName,
         },
       };
     }
 
-    const res = await request<{ user: User; token: string }>('/api/auth/register', {
+    const res = await request<{ user?: User; token?: string }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({ email, password, name }),
     });
-    setAuthToken(res.token);
+    if (!res?.user) {
+      throw new Error(MISSING_VERCEL_CONFIG_MSG);
+    }
+    setAuthToken(res.token || null);
     return { user: res.user };
   },
 
@@ -283,6 +337,9 @@ export const api = {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw new Error(error.message);
       const u = data.user;
+      if (!u) {
+        throw new Error('Sign-in did not return a user session. Please try again.');
+      }
       const metaName =
         typeof u.user_metadata?.name === 'string' && u.user_metadata.name.trim()
           ? u.user_metadata.name.trim()
@@ -296,11 +353,14 @@ export const api = {
       };
     }
 
-    const res = await request<{ user: User; token: string }>('/api/auth/login', {
+    const res = await request<{ user?: User; token?: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
-    setAuthToken(res.token);
+    if (!res?.user) {
+      throw new Error(MISSING_VERCEL_CONFIG_MSG);
+    }
+    setAuthToken(res.token || null);
     return { user: res.user };
   },
 

@@ -43375,6 +43375,7 @@ async function syncRecurringSupabase(userId, rulesInput) {
 	}
 	return generatedCount;
 }
+var MISSING_VERCEL_CONFIG_MSG = "Authentication backend is not configured on this static deployment. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel → Project Settings → Environment Variables, then Redeploy.";
 async function request(path, options = {}) {
 	const headers = {
 		"Content-Type": "application/json",
@@ -43387,26 +43388,56 @@ async function request(path, options = {}) {
 		headers,
 		credentials: "include"
 	});
-	const data = await res.json().catch(() => ({}));
-	if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-	return data;
+	const isJson = (res.headers.get("content-type") || "").includes("application/json");
+	const data = isJson ? await res.json().catch(() => null) : null;
+	if (!isJson) throw new Error(MISSING_VERCEL_CONFIG_MSG);
+	if (!res.ok) {
+		if (res.status === 404 && path.startsWith("/api/")) throw new Error(MISSING_VERCEL_CONFIG_MSG);
+		const errMsg = data && typeof data === "object" && "error" in data && typeof data.error === "string" ? data.error : `Request failed (${res.status})`;
+		throw new Error(errMsg);
+	}
+	return data ?? {};
 }
 var api = {
 	isSupabaseMode: isSupabaseConfigured,
+	async checkAuthBackend() {
+		if (supabase) return { ok: true };
+		try {
+			if (!((await fetch("/api/auth/me", {
+				headers: { "X-Requested-With": "RupeeLedger" },
+				credentials: "include"
+			})).headers.get("content-type") || "").includes("application/json")) return {
+				ok: false,
+				reason: MISSING_VERCEL_CONFIG_MSG
+			};
+			return { ok: true };
+		} catch {
+			return {
+				ok: false,
+				reason: MISSING_VERCEL_CONFIG_MSG
+			};
+		}
+	},
 	async register(email, password, name) {
 		if (supabase) {
 			const displayName = name || email.split("@")[0] || "User";
+			const emailRedirectTo = typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin) ? window.location.origin : void 0;
 			const { data, error } = await supabase.auth.signUp({
 				email,
 				password,
-				options: { data: { name: displayName } }
+				options: {
+					data: { name: displayName },
+					...emailRedirectTo ? { emailRedirectTo } : {}
+				}
 			});
 			if (error) throw new Error(error.message);
+			if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) throw new Error("An account with this email already exists. Please switch to Sign In.");
 			if (!data.session) return {
 				user: null,
 				confirmationRequired: true,
 				message: "Account created! Please check your email to confirm your address before signing in."
 			};
+			if (!data.user) throw new Error("Account creation did not return a user session. Please try signing in.");
 			return { user: {
 				id: data.user.id,
 				email: data.user.email || email,
@@ -43421,7 +43452,8 @@ var api = {
 				name
 			})
 		});
-		setAuthToken(res.token);
+		if (!res?.user) throw new Error(MISSING_VERCEL_CONFIG_MSG);
+		setAuthToken(res.token || null);
 		return { user: res.user };
 	},
 	async login(email, password) {
@@ -43432,6 +43464,7 @@ var api = {
 			});
 			if (error) throw new Error(error.message);
 			const u = data.user;
+			if (!u) throw new Error("Sign-in did not return a user session. Please try again.");
 			const metaName = typeof u.user_metadata?.name === "string" && u.user_metadata.name.trim() ? u.user_metadata.name.trim() : u.email?.split("@")[0] || "User";
 			return { user: {
 				id: u.id,
@@ -43446,7 +43479,8 @@ var api = {
 				password
 			})
 		});
-		setAuthToken(res.token);
+		if (!res?.user) throw new Error(MISSING_VERCEL_CONFIG_MSG);
+		setAuthToken(res.token || null);
 		return { user: res.user };
 	},
 	async logout() {
@@ -44394,7 +44428,18 @@ var AuthScreen = ({ onSuccess }) => {
 	const [password, setPassword] = (0, import_react.useState)("");
 	const [error, setError] = (0, import_react.useState)(null);
 	const [info, setInfo] = (0, import_react.useState)(null);
+	const [configWarning, setConfigWarning] = (0, import_react.useState)(null);
 	const [loading, setLoading] = (0, import_react.useState)(false);
+	(0, import_react.useEffect)(() => {
+		if (api.isSupabaseMode) return;
+		let mounted = true;
+		api.checkAuthBackend().then((res) => {
+			if (mounted && !res.ok && res.reason) setConfigWarning(res.reason);
+		});
+		return () => {
+			mounted = false;
+		};
+	}, []);
 	const handleSubmit = async (e) => {
 		e.preventDefault();
 		setError(null);
@@ -44415,6 +44460,7 @@ var AuthScreen = ({ onSuccess }) => {
 				setInfo(result.message || "Check your email to confirm your account, then sign in.");
 				setMode("login");
 			} else if (result.user) onSuccess(result.user);
+			else setError("Sign-in did not return a user session. Please check your configuration.");
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Authentication failed.");
 		} finally {
@@ -44591,6 +44637,11 @@ var AuthScreen = ({ onSuccess }) => {
 											className: "glass-input min-h-[44px] w-full rounded-xl pl-10 pr-3.5 text-sm"
 										})]
 									})] }),
+									configWarning && !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										role: "alert",
+										className: "rounded-xl border border-amber-300/60 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:text-amber-200",
+										children: configWarning
+									}),
 									info && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										role: "status",
 										className: "rounded-xl border border-emerald-300/60 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-400/30 dark:text-emerald-200",
@@ -97700,7 +97751,7 @@ function le() {
 	}, t.allowFsRead = void 0, t.loadImageFile = t.loadFile;
 }(E.API), function(e) {
 	function r() {
-		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-DIs6yPdP.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch(function(t) {
+		return (i.html2canvas ? Promise.resolve(i.html2canvas) : __vitePreload(() => import("./html2canvas-DoPNRA8w.js").then((m) => /* @__PURE__ */ __toESM(m.default)), [])).catch(function(t) {
 			return Promise.reject(/* @__PURE__ */ new Error("Could not load html2canvas: " + t));
 		}).then(function(t) {
 			return t.default ? t.default : t;
@@ -98867,7 +98918,7 @@ function le() {
 		ignoreAnimation: !0,
 		ignoreDimensions: !0
 	}, d = this;
-	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-w-yWWKOO.js"), [])).catch(function(t) {
+	return (i.canvg ? Promise.resolve(i.canvg) : __vitePreload(() => import("./index.es-D8LDZu1v.js"), [])).catch(function(t) {
 		return Promise.reject(/* @__PURE__ */ new Error("Could not load canvg: " + t));
 	}).then(function(t) {
 		return t.default ? t.default : t;

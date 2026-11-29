@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
@@ -53,7 +53,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [configWarning, setConfigWarning] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (api.isSupabaseMode) return;
+    let mounted = true;
+    api.checkAuthBackend().then((res) => {
+      if (mounted && !res.ok && res.reason) {
+        setConfigWarning(res.reason);
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -81,6 +95,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
         setMode('login');
       } else if (result.user) {
         onSuccess(result.user);
+      } else {
+        setError('Sign-in did not return a user session. Please check your configuration.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
@@ -272,6 +288,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
                   />
                 </div>
               </div>
+
+              {configWarning && !error && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-amber-300/60 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-400/30 dark:text-amber-200"
+                >
+                  {configWarning}
+                </div>
+              )}
 
               {info && (
                 <div
